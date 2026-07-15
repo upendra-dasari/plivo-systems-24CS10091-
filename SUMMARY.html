@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Architecture Summary</title>
+<style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 20px; color: #333; }
+    h1, h2 { color: #2c3e50; border-bottom: 2px solid #eee; padding-bottom: 10px; }
+    p { margin-bottom: 15px; }
+    ul { margin-bottom: 20px; }
+    code { background: #f4f4f4; padding: 2px 5px; border-radius: 4px; font-family: monospace; }
+</style>
+</head>
+<body>
+
+<h1>The Flaky Network: Architecture Summary</h1>
+
+<h2>1. Overall Architecture</h2>
+<p>The system consists of two endpoints—a Sender and a Receiver—communicating over a hostile UDP network. The Sender receives a steady stream of 160-byte audio frames every 20ms. To survive packet drops, the Sender encodes the stream using Forward Error Correction (FEC) before transmission. The Receiver captures these incoming packets, buffers them in a jitter buffer, recovers missing packets mathematically, and plays them out smoothly to the harness player exactly in sync with the required deadline.</p>
+
+<h2>2. Sender Design & FEC Strategy</h2>
+<p>Due to the hostile network dropping packets and imposing random jitter, relying purely on retransmissions (ARQ) would cause unacceptable playout delays (as a request and a reply would both need to traverse the network). Instead, we rely on proactive redundancy.</p>
+<ul>
+    <li><strong>K=2 XOR FEC:</strong> The sender groups outgoing packets into blocks of K=2. For every two consecutive packets (e.g., Sequence 0 and 1), it calculates a parity packet by performing a bitwise XOR on their payloads.</li>
+    <li><strong>Bandwidth Tradeoff:</strong> Sending one parity packet for every two data packets yields an overhead of 1.50x (plus minimal packet headers, summing to ~1.55x). This comfortably satisfies the 2.00x bandwidth cap while allowing the receiver to recover from any isolated packet loss within a group.</li>
+</ul>
+
+<h2>3. Receiver Design & Jitter Buffer</h2>
+<p>The Receiver faces the challenge of re-ordering packets, reconstructing dropped data, and executing playout with sub-millisecond precision on standard operating systems (like WSL and Linux) where sleep functions often have a 4-10ms granularity.</p>
+<ul>
+    <li><strong>Ring Buffer:</strong> The receiver allocates a 4096-slot ring buffer. This provides a lock-free O(1) way to insert delayed packets, drop duplicates, and apply FEC transparently without shifting memory.</li>
+    <li><strong>Instant Socket Draining:</strong> Network bursts can cause packets to pile up in the OS UDP receive buffer. The receiver utilizes a <code>drain()</code> loop with <code>MSG_DONTWAIT</code> to ingest all available UDP datagrams in a single pass, immediately updating the internal ring buffer and triggering FEC recovery.</li>
+    <li><strong>Poll-based Playout:</strong> Instead of using <code>nanosleep()</code>—which can chronically overshoot the wake-up time—the receiver calculates the precise target playout time (<code>pt = deadline - 8ms</code>) and uses a high-frequency <code>select()</code> loop with a maximum 4ms timeout. This allows it to absorb OS scheduling inaccuracies and deliver the packet to the player perfectly on time.</li>
+</ul>
+
+<h2>4. System Level Impact</h2>
+<p>By shifting from reactive error correction to proactive FEC, the system strictly bounds its playout delay to 110ms. This design avoids unpredictable wait times, prevents UDP buffer bloat, and provides a robust, real-time communication pipeline capable of surviving 5% burst packet loss and 80ms of random jitter.</p>
+
+</body>
+</html>

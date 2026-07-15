@@ -1,0 +1,7 @@
+# Design Notes
+
+1. **Forward Error Correction (FEC)**: The sender implements a K=2 block XOR FEC scheme. For every two data packets sent, a third parity packet containing the XOR of the two payloads is generated. This costs 1.55x bandwidth overhead but enables the receiver to perfectly reconstruct either data frame if it is dropped, significantly reducing deadline misses on lossy networks.
+2. **Jitter Buffer**: The receiver uses a 4096-slot ring buffer to temporarily hold packets. Instead of blocking on precise timers (which suffer from severe granularity issues on WSL/Linux), it employs a non-blocking `select()` loop.
+3. **Playout Strategy**: To absorb OS scheduling jitter, the receiver wakes up exactly 8ms before a frame's deadline and immediately plays it out if available. The socket is drained instantly using `MSG_DONTWAIT` to ensure no packets are trapped in the OS UDP receive buffer.
+4. **Recommended Delay**: You should grade at **delay_ms = 110**. This provides enough padding to allow parity packets to arrive and execute FEC recovery even under the extreme 80ms jitter of Profile B.
+5. **What Breaks It**: The system will fail if network loss arrives in consecutive bursts (e.g. dropping both a data packet and its corresponding parity packet), as K=2 FEC cannot recover double losses. It will also fail if network jitter exceeds 102ms, as parity packets will arrive after the 110ms playout deadline.
